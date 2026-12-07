@@ -10,6 +10,11 @@ Order matters (learned from the console's 409 failure on 2026-12-07):
 
 Target VCN comes from env VCN_NAME (workflow_dispatch input, default
 vcn-20261201-0044). Nothing else is touched.
+
+2026-12-07 fix: OCI deletes internet gateways so fast that the first
+GET after delete can already 404. wait_until's succeed_on_not_found only
+covers 404s during polling, not the initial GET that is evaluated as the
+call argument, so every wait is wrapped to treat a 404 as "already gone".
 """
 
 import os
@@ -23,6 +28,22 @@ VCN_NAME = os.environ.get("VCN_NAME", "vcn-20261201-0044")
 def fail(msg):
     print("ERROR: " + msg, flush=True)
     sys.exit(1)
+
+
+def wait_terminated(client, getter, label, max_wait_seconds=300):
+    """Wait until a deleted resource is TERMINATED; a 404 means it is gone."""
+    try:
+        oci.wait_until(
+            client, getter(),
+            "lifecycle_state", "TERMINATED",
+            max_wait_seconds=max_wait_seconds, succeed_on_not_found=True,
+        )
+    except oci.exceptions.ServiceError as e:
+        if e.status == 404:
+            print("%s already gone (404), treating as terminated." % label)
+        else:
+            raise
+    print("%s terminated." % label)
 
 
 def main():
@@ -58,12 +79,10 @@ def main():
     for subnet in subnets:
         print("Deleting subnet %s ..." % subnet.display_name)
         network.delete_subnet(subnet.id)
-        oci.wait_until(
-            network, network.get_subnet(subnet.id),
-            "lifecycle_state", "TERMINATED",
-            max_wait_seconds=300, succeed_on_not_found=True,
+        wait_terminated(
+            network, lambda: network.get_subnet(subnet.id),
+            "Subnet %s" % subnet.display_name,
         )
-        print("Subnet %s terminated." % subnet.display_name)
 
     route_tables = network.list_route_tables(compartment_id, vcn_id=vcn_id).data
     for rt in route_tables:
@@ -83,21 +102,17 @@ def main():
     for gw in gateways:
         print("Deleting internet gateway %s ..." % gw.display_name)
         network.delete_internet_gateway(gw.id)
-        oci.wait_until(
-            network, network.get_internet_gateway(gw.id),
-            "lifecycle_state", "TERMINATED",
-            max_wait_seconds=300, succeed_on_not_found=True,
+        wait_terminated(
+            network, lambda: network.get_internet_gateway(gw.id),
+            "Internet gateway %s" % gw.display_name,
         )
-        print("Internet gateway %s terminated." % gw.display_name)
 
     print("Deleting VCN %s ..." % VCN_NAME)
     network.delete_vcn(vcn_id)
-    oci.wait_until(
-        network, network.get_vcn(vcn_id),
-        "lifecycle_state", "TERMINATED",
-        max_wait_seconds=600, succeed_on_not_found=True,
+    wait_terminated(
+        network, lambda: network.get_vcn(vcn_id),
+        "VCN %s" % VCN_NAME, max_wait_seconds=600,
     )
-    print("VCN %s terminated." % VCN_NAME)
 
 
 if __name__ == "__main__":
