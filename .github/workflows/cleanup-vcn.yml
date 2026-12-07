@@ -1,0 +1,65 @@
+name: Cleanup VCN
+
+# One-click cleanup for a single empty leftover VCN that the console's
+# Delete All cannot remove (409: route table + internet gateway must be
+# removed in the right order). Manual trigger only, one VCN at a time.
+
+on:
+  workflow_dispatch:
+    inputs:
+      vcn_name:
+        description: 'Display name of the VCN to delete (one empty leftover VCN only)'
+        required: true
+        default: 'vcn-20261201-0044'
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      # Actions are pinned to full commit SHAs (same pins as oci_retry.yml).
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false  # Job never pushes; don't persist the token on the runner
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install OCI SDK
+        run: pip install oci
+
+      - name: Set up OCI credentials
+        env:
+          OCI_USER:        ${{ secrets.OCI_USER }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_TENANCY:     ${{ secrets.OCI_TENANCY }}
+          OCI_REGION:      ${{ secrets.OCI_REGION }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+        run: |
+          mkdir -p ~/.oci
+
+          # Write API private key
+          printf '%s' "$OCI_PRIVATE_KEY" > ~/.oci/oci_api_key.pem
+          chmod 600 ~/.oci/oci_api_key.pem
+
+          # Write config (file paths are absolute)
+          cat > ~/.oci/config << EOF
+          [DEFAULT]
+          user=$OCI_USER
+          fingerprint=$OCI_FINGERPRINT
+          tenancy=$OCI_TENANCY
+          region=$OCI_REGION
+          key_file=/home/runner/.oci/oci_api_key.pem
+          EOF
+
+      - name: Delete the VCN
+        env:
+          PYTHONUNBUFFERED: "1"
+          VCN_NAME: ${{ inputs.vcn_name }}
+        run: python cleanup_vcn.py
